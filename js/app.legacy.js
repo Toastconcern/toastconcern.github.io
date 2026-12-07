@@ -2448,6 +2448,27 @@ function readSettings() {
       density: localStorage.getItem("metadb.density") || "comfortable",
       /* Developer: log every request to the console. Off by default. */
       log: localStorage.getItem("metadb.log") === "1",
+      /* Developer: which OCMS version store requests go out as, on the paths the
+         site sets the headers itself — the extension relay (at once) and the
+         headset app (next launch). "auto" (default) keeps the normal rule (the
+         latest-synced set for your own token when newer, else pinned); a version
+         string (one of ocmsVersions()) forces that exact set whatever the token;
+         "custom" splices ocmsVer/ocmsCode/ocmsInc onto the pinned UA. It does not
+         reach the built-in /api or a custom relay — those pick server-side from
+         the token (tools/ocms-pick.mjs). */
+      ocms: localStorage.getItem("metadb.ocms") || "auto",
+      /* For ocms "custom": the OCMS version (FBAV) and, optionally, the version
+         code (FBBV) and the build-incremental. They are spliced onto the pinned
+         UA by field replacement — the same move tools/ocms-sync.mjs makes when it
+         reads a headset — so the rest of the User-Agent stays consistent. All
+         blank falls back to the auto rule. */
+      ocmsVer: localStorage.getItem("metadb.ocmsVer") || "",
+      ocmsCode: localStorage.getItem("metadb.ocmsCode") || "",
+      ocmsInc: localStorage.getItem("metadb.ocmsInc") || "",
+      /* When a specific version is picked from the list, the full header set to
+         send for it, as JSON — snapshotted at pick time so ocmsHeaders() never has
+         to hit the network (it runs on every request). */
+      ocmsPick: localStorage.getItem("metadb.ocmsPick") || "",
       /* Column classes the user has switched off. */
       hidden: ((_a3 = localStorage.getItem("metadb.hidden")) != null ? _a3 : "").split(",").filter(Boolean),
       /* Set once the setup guide has been completed (or skipped). */
@@ -2497,6 +2518,11 @@ function readSettings() {
       notifyLinger: "9000",
       watchThrottle: "900000",
       density: "comfortable",
+      ocms: "auto",
+      ocmsVer: "",
+      ocmsCode: "",
+      ocmsInc: "",
+      ocmsPick: "",
       hidden: [],
       setupDone: false,
       sectionsOff: [],
@@ -2528,7 +2554,7 @@ function saveSettings(patch) {
 function clearSettings() {
   settingsCache = null;
   try {
-    for (const key of ["token", "acToken", "frlToken", "upToken", "relay", "images", "details", "devDownloads", "binDownload", "tourDone", "obb", "autoOwned", "autoDlc", "autoPlaytime", "autoBackups", "wide", "motion", "motionSpeed", "fontSize", "hidden", "limit", "store", "watchAuto", "hmd", "searchSort", "mineSort", "buildSort", "defaultTrigger", "log", "layout", "dgAll", "watchButtons", "setupDone", "sectionsOff", "panelsOff", "extrasOff", "updaterOpts"]) {
+    for (const key of ["token", "acToken", "frlToken", "upToken", "relay", "images", "details", "devDownloads", "binDownload", "tourDone", "obb", "autoOwned", "autoDlc", "autoPlaytime", "autoBackups", "wide", "motion", "motionSpeed", "fontSize", "hidden", "limit", "store", "watchAuto", "hmd", "searchSort", "mineSort", "buildSort", "defaultTrigger", "log", "ocms", "ocmsVer", "ocmsCode", "ocmsInc", "ocmsPick", "layout", "dgAll", "watchButtons", "setupDone", "sectionsOff", "panelsOff", "extrasOff", "updaterOpts"]) {
       localStorage.removeItem(`metadb.${key}`);
     }
   } catch {
@@ -2882,9 +2908,84 @@ function ocmsNewer(b, a) {
     return false;
   }
 }
+var ocmsFbav = (h) => {
+  var _a3, _b3, _c;
+  return (_c = (_b3 = (_a3 = h == null ? void 0 : h["User-Agent"]) == null ? void 0 : _a3.match(/FBAV\/([^;\]]*)/)) == null ? void 0 : _b3[1]) != null ? _c : null;
+};
+function ocmsHeadersFor(fixed, version, versionCode) {
+  const setField = (ua2, name, value) => value ? ua2.replace(new RegExp(`(${name}/)[^;\\]]*`), `$1${value}`) : ua2;
+  let ua = fixed["User-Agent"];
+  ua = setField(ua, "FBAV", version);
+  ua = setField(ua, "FBBV", versionCode);
+  return { ...fixed, "User-Agent": ua };
+}
+async function ocmsStoreVersions() {
+  var _a3;
+  try {
+    const hit = await lookupByPackage("com.oculus.ocms");
+    if (!(hit == null ? void 0 : hit.id)) return [];
+    const { builds } = await fetchHistory(hit.id);
+    const seen = /* @__PURE__ */ new Set();
+    const out = [];
+    for (const b of builds) {
+      const version = b.version && b.version !== "\u2014" ? b.version : null;
+      if (!version || seen.has(version)) continue;
+      seen.add(version);
+      out.push({ version, versionCode: (_a3 = b.versionCode) != null ? _a3 : null });
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+async function ocmsVersions() {
+  const fixed = await headersFile("ocms-headers.json").catch(() => null);
+  const latest = await headersFile("ocms-headers-latest.json").catch(() => null);
+  const out = [];
+  const seen = /* @__PURE__ */ new Set();
+  for (const [headers, source] of [[latest, "latest synced"], [fixed, "pinned"]]) {
+    const version = ocmsFbav(headers);
+    if (!version || !headers || seen.has(version)) continue;
+    seen.add(version);
+    out.push({ version, source, headers });
+  }
+  if (fixed) {
+    for (const { version, versionCode } of await ocmsStoreVersions()) {
+      if (seen.has(version)) continue;
+      seen.add(version);
+      out.push({ version, source: "store", headers: ocmsHeadersFor(fixed, version, versionCode) });
+    }
+  }
+  out.sort((a, b) => ocmsNewer(a.headers, b.headers) ? -1 : 1);
+  return out;
+}
 async function ocmsHeaders() {
+  const s = loadSettings();
   const fixed = await headersFile("ocms-headers.json");
-  const token = (loadSettings().token || "").trim();
+  const choice = s.ocms || "auto";
+  if (choice === "custom") {
+    const ver = (s.ocmsVer || "").trim();
+    const code = (s.ocmsCode || "").trim();
+    const inc = (s.ocmsInc || "").trim();
+    if (ver || code || inc) {
+      const setField = (ua2, name, value) => ua2.replace(new RegExp(`(${name}/)[^;\\]]*`), `$1${value}`);
+      let ua = fixed["User-Agent"];
+      if (ver) ua = setField(ua, "FBAV", ver);
+      if (code) ua = setField(ua, "FBBV", code);
+      return {
+        "User-Agent": ua,
+        "X-Build-Version-Incremental": inc || fixed["X-Build-Version-Incremental"],
+        "Accept-Language": fixed["Accept-Language"]
+      };
+    }
+  } else if (choice !== "auto") {
+    try {
+      const picked = JSON.parse(s.ocmsPick || "null");
+      if (picked && typeof picked === "object" && picked["User-Agent"]) return picked;
+    } catch {
+    }
+  }
+  const token = (s.token || "").trim();
   if (!token || token.includes("|")) return fixed;
   const latest = await headersFile("ocms-headers-latest.json").catch(() => null);
   return latest && ocmsNewer(latest, fixed) ? latest : fixed;
@@ -5914,6 +6015,11 @@ var el = {
   notifyTest: document.getElementById("notifyTest"),
   watchThrottle: document.getElementById("watchThrottle"),
   density: document.getElementById("density"),
+  ocms: document.getElementById("ocms"),
+  ocmsCustom: document.getElementById("ocmsCustom"),
+  ocmsVer: document.getElementById("ocmsVer"),
+  ocmsCode: document.getElementById("ocmsCode"),
+  ocmsInc: document.getElementById("ocmsInc"),
   watchBadge: document.getElementById("watchBadge"),
   toasts: document.getElementById("toasts"),
   setupOverlay: document.getElementById("setupOverlay"),
@@ -6339,7 +6445,7 @@ var VIEWS = [
   "getapp",
   "downgrade"
 ];
-var WIP_VIEWS = ["companion"];
+var WIP_VIEWS = [];
 var SCREEN_GROUPS = [
   { name: "Store", views: [["store", "Store front"], ["plus", "Horizon+"]] },
   { name: "Headsets", views: [["devices", "Your headsets"], ["updater", "Updater"]] },
@@ -6903,7 +7009,7 @@ async function restoreRoute() {
 }
 function firstEnabledSection(off) {
   var _a3;
-  const order = ["apps", "store", "plus", "default", "worlds", "orgs", "explore", "watchlist", "devices", "updater", "mine", "purchases", "credit", "wishlist", "people", "photos", "avatar", "adb"];
+  const order = ["apps", "store", "plus", "default", "worlds", "orgs", "explore", "watchlist", "devices", "updater", "mine", "purchases", "credit", "wishlist", "people", "photos", "avatar", "adb", "companion"];
   return (_a3 = order.find((v) => !off.includes(v))) != null ? _a3 : "settings";
 }
 function navLabel(a) {
@@ -7014,7 +7120,7 @@ function applyView() {
   if (view === "getapp") showAppInfo();
   if (view === "watchlist") renderWatch();
   if (view === "companion") {
-    import("./companion.js?v=268").then((m) => m.initCompanion(el.viewCompanion)).catch((e) => {
+    import("./companion.js?v=272").then((m) => m.initCompanion(el.viewCompanion)).catch((e) => {
       var _a4;
       console.error("companion init failed", e);
       if (!navigator.bluetooth) (_a4 = el.viewCompanion.querySelector("#companionUnsupported")) == null ? void 0 : _a4.removeAttribute("hidden");
@@ -12288,6 +12394,51 @@ function initSettings() {
     el.logBox.replaceChildren();
   });
   window.addEventListener("metadb:log", (e) => appendLog(e.detail));
+  if (el.ocms) {
+    const syncOcmsCustom = () => {
+      if (el.ocmsCustom) el.ocmsCustom.hidden = el.ocms.value !== "custom";
+    };
+    const customOpt = el.ocms.querySelector('option[value="custom"]');
+    const ocmsHeaderBy = /* @__PURE__ */ new Map();
+    const addOcmsOption = (version, source) => {
+      const opt = document.createElement("option");
+      opt.value = version;
+      opt.textContent = source ? `${version} (${source})` : version;
+      el.ocms.insertBefore(opt, customOpt);
+      return opt;
+    };
+    ocmsVersions().then((list) => {
+      for (const o of list) {
+        ocmsHeaderBy.set(o.version, o.headers);
+        addOcmsOption(o.version, o.source);
+      }
+    }).catch(() => {
+    }).finally(() => {
+      if (saved.ocms !== "auto" && saved.ocms !== "custom" && !ocmsHeaderBy.has(saved.ocms)) {
+        addOcmsOption(saved.ocms, "picked");
+      }
+      el.ocms.value = saved.ocms || "auto";
+      syncOcmsCustom();
+    });
+    el.ocms.addEventListener("change", () => {
+      const v = el.ocms.value;
+      const patch = { ocms: v };
+      if (v !== "auto" && v !== "custom" && ocmsHeaderBy.has(v)) {
+        patch.ocmsPick = JSON.stringify(ocmsHeaderBy.get(v));
+      }
+      saveSettings(patch);
+      syncOcmsCustom();
+    });
+    for (const [node, key] of [
+      [el.ocmsVer, "ocmsVer"],
+      [el.ocmsCode, "ocmsCode"],
+      [el.ocmsInc, "ocmsInc"]
+    ]) {
+      if (!node) continue;
+      node.value = saved[key];
+      node.addEventListener("change", () => saveSettings({ [key]: node.value.trim() }));
+    }
+  }
   (_c = el.exportTokens) == null ? void 0 : _c.addEventListener("click", () => {
     const s = loadSettings();
     const tokens = {
@@ -12404,6 +12555,13 @@ function initSettings() {
     if (el.density) {
       el.density.value = fresh.density;
       applyDensity();
+    }
+    if (el.ocms) {
+      el.ocms.value = fresh.ocms;
+      if (el.ocmsVer) el.ocmsVer.value = fresh.ocmsVer;
+      if (el.ocmsCode) el.ocmsCode.value = fresh.ocmsCode;
+      if (el.ocmsInc) el.ocmsInc.value = fresh.ocmsInc;
+      if (el.ocmsCustom) el.ocmsCustom.hidden = fresh.ocms !== "custom";
     }
     syncRelayNote();
     syncExtSignIn();

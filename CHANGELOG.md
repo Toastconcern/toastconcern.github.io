@@ -15,6 +15,23 @@ Newest first. Every update gets an entry before it is pushed.
   those bullets for someone wearing the headset: short and plain, one change each, each on a
   single line (the build reads one line per bullet).
 
+## Site v=270 — 2026-11-18
+
+- Settings → Developer now lets you choose the OCMS version store requests go out as, from a
+  list of real versions. When you are signed in, the list is pulled from the OCMS app's own
+  build history (every version Meta has published), plus the pinned one and the newest one a
+  headset of yours has synced. Pick Auto (the default — the synced version on your own token,
+  otherwise the pinned one), a specific version to force it whatever the token, or Custom to
+  type an OCMS version (and, if you want, a version code and build-incremental) spliced onto
+  the pinned User-Agent so the rest stays consistent. This governs the requests the browser
+  extension relays and the headset app; requests through the built-in relay or your own relay
+  still choose their version on the relay.
+
+## Site v=269 — 2026-11-15
+
+- The CompanionServer screen is open: it is in a new **WIP** menu at `/companion`, and
+  can be switched off in the setup guide like the other screens.
+
 ## Extension 1.5 — 2026-11-11
 
 - MetaDB now asks the store through the extension instead of through its own server, so

@@ -128,6 +128,27 @@ function readSettings() {
       density: localStorage.getItem("metadb.density") || "comfortable",
       /* Developer: log every request to the console. Off by default. */
       log: localStorage.getItem("metadb.log") === "1",
+      /* Developer: which OCMS version store requests go out as, on the paths the
+         site sets the headers itself — the extension relay (at once) and the
+         headset app (next launch). "auto" (default) keeps the normal rule (the
+         latest-synced set for your own token when newer, else pinned); a version
+         string (one of ocmsVersions()) forces that exact set whatever the token;
+         "custom" splices ocmsVer/ocmsCode/ocmsInc onto the pinned UA. It does not
+         reach the built-in /api or a custom relay — those pick server-side from
+         the token (tools/ocms-pick.mjs). */
+      ocms: localStorage.getItem("metadb.ocms") || "auto",
+      /* For ocms "custom": the OCMS version (FBAV) and, optionally, the version
+         code (FBBV) and the build-incremental. They are spliced onto the pinned
+         UA by field replacement — the same move tools/ocms-sync.mjs makes when it
+         reads a headset — so the rest of the User-Agent stays consistent. All
+         blank falls back to the auto rule. */
+      ocmsVer: localStorage.getItem("metadb.ocmsVer") || "",
+      ocmsCode: localStorage.getItem("metadb.ocmsCode") || "",
+      ocmsInc: localStorage.getItem("metadb.ocmsInc") || "",
+      /* When a specific version is picked from the list, the full header set to
+         send for it, as JSON — snapshotted at pick time so ocmsHeaders() never has
+         to hit the network (it runs on every request). */
+      ocmsPick: localStorage.getItem("metadb.ocmsPick") || "",
       /* Column classes the user has switched off. */
       hidden: (localStorage.getItem("metadb.hidden") ?? "")
         .split(",")
@@ -185,6 +206,11 @@ function readSettings() {
       notifyLinger: "9000",
       watchThrottle: "900000",
       density: "comfortable",
+      ocms: "auto",
+      ocmsVer: "",
+      ocmsCode: "",
+      ocmsInc: "",
+      ocmsPick: "",
       hidden: [],
       setupDone: false,
       sectionsOff: [],
@@ -231,7 +257,7 @@ export function saveSettings(patch) {
 export function clearSettings() {
   settingsCache = null;
   try {
-    for (const key of ["token", "acToken", "frlToken", "upToken", "relay", "images", "details", "devDownloads", "binDownload", "tourDone", "obb", "autoOwned", "autoDlc", "autoPlaytime", "autoBackups", "wide", "motion", "motionSpeed", "fontSize", "hidden", "limit", "store", "watchAuto", "hmd", "searchSort", "mineSort", "buildSort", "defaultTrigger", "log", "layout", "dgAll", "watchButtons", "setupDone", "sectionsOff", "panelsOff", "extrasOff", "updaterOpts"]) {
+    for (const key of ["token", "acToken", "frlToken", "upToken", "relay", "images", "details", "devDownloads", "binDownload", "tourDone", "obb", "autoOwned", "autoDlc", "autoPlaytime", "autoBackups", "wide", "motion", "motionSpeed", "fontSize", "hidden", "limit", "store", "watchAuto", "hmd", "searchSort", "mineSort", "buildSort", "defaultTrigger", "log", "ocms", "ocmsVer", "ocmsCode", "ocmsInc", "ocmsPick", "layout", "dgAll", "watchButtons", "setupDone", "sectionsOff", "panelsOff", "extrasOff", "updaterOpts"]) {
       localStorage.removeItem(`metadb.${key}`);
     }
   } catch {}
@@ -851,10 +877,113 @@ function ocmsNewer(b, a) {
   }
 }
 
+/** The FBAV (OCMS version) out of a header set's User-Agent. */
+const ocmsFbav = (h) => h?.["User-Agent"]?.match(/FBAV\/([^;\]]*)/)?.[1] ?? null;
+
+/** Splice an OCMS version (FBAV) and version code (FBBV) onto the pinned UA, the
+ *  same field-replacement tools/ocms-sync.mjs does, so the rest stays consistent. */
+function ocmsHeadersFor(fixed, version, versionCode) {
+  const setField = (ua, name, value) => (value ? ua.replace(new RegExp(`(${name}/)[^;\\]]*`), `$1${value}`) : ua);
+  let ua = fixed["User-Agent"];
+  ua = setField(ua, "FBAV", version);
+  ua = setField(ua, "FBBV", versionCode);
+  return { ...fixed, "User-Agent": ua };
+}
+
+/** Every OCMS version the store knows, from the OCMS app's own build history
+ *  (com.oculus.ocms), as [{ version, versionCode }]. Best-effort: needs the user's
+ *  own token, so it returns [] signed out or on any failure. */
+export async function ocmsStoreVersions() {
+  try {
+    const hit = await lookupByPackage("com.oculus.ocms");
+    if (!hit?.id) return [];
+    const { builds } = await fetchHistory(hit.id);
+    const seen = new Set();
+    const out = [];
+    for (const b of builds) {
+      const version = b.version && b.version !== "—" ? b.version : null;
+      if (!version || seen.has(version)) continue;
+      seen.add(version);
+      out.push({ version, versionCode: b.versionCode ?? null });
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * The OCMS versions the picker offers, newest first and de-duplicated. The full
+ * list comes from the OCMS app's store build history (every version Meta has
+ * published — needs your own token); the hand-pinned set and the latest set a
+ * headset of yours has synced (data/ocms-headers*.json) are always included so
+ * there is something signed out. Each entry carries the exact header set to send.
+ *   [{ version, source, headers }]
+ */
+export async function ocmsVersions() {
+  const fixed = await headersFile("ocms-headers.json").catch(() => null);
+  const latest = await headersFile("ocms-headers-latest.json").catch(() => null);
+  const out = [];
+  const seen = new Set();
+  /* The two local files first: they carry the real, full header set (right OS
+     build and language), so they win over a store entry of the same version. */
+  for (const [headers, source] of [[latest, "latest synced"], [fixed, "pinned"]]) {
+    const version = ocmsFbav(headers);
+    if (!version || !headers || seen.has(version)) continue;
+    seen.add(version);
+    out.push({ version, source, headers });
+  }
+  /* Then every version from the store, spliced onto the pinned UA. */
+  if (fixed) {
+    for (const { version, versionCode } of await ocmsStoreVersions()) {
+      if (seen.has(version)) continue;
+      seen.add(version);
+      out.push({ version, source: "store", headers: ocmsHeadersFor(fixed, version, versionCode) });
+    }
+  }
+  out.sort((a, b) => (ocmsNewer(a.headers, b.headers) ? -1 : 1));
+  return out;
+}
+
 export async function ocmsHeaders() {
+  const s = loadSettings();
   const fixed = await headersFile("ocms-headers.json");
-  const token = (loadSettings().token || "").trim();
-  /* A public token ("OC|app id|") keeps the hand-set headers; a person's own has no "|". */
+  const choice = s.ocms || "auto";
+
+  /* Developer override: a custom version spliced onto the pinned UA. The typed
+     OCMS version (FBAV) and version code (FBBV) replace those fields in the pinned
+     User-Agent (the same field-replacement tools/ocms-sync.mjs does off a headset),
+     so FBDV/FBMF and the rest stay consistent; the language stays the pinned set's.
+     All three fields blank behaves as "auto". */
+  if (choice === "custom") {
+    const ver = (s.ocmsVer || "").trim();
+    const code = (s.ocmsCode || "").trim();
+    const inc = (s.ocmsInc || "").trim();
+    if (ver || code || inc) {
+      const setField = (ua, name, value) => ua.replace(new RegExp(`(${name}/)[^;\\]]*`), `$1${value}`);
+      let ua = fixed["User-Agent"];
+      if (ver) ua = setField(ua, "FBAV", ver);
+      if (code) ua = setField(ua, "FBBV", code);
+      return {
+        "User-Agent": ua,
+        "X-Build-Version-Incremental": inc || fixed["X-Build-Version-Incremental"],
+        "Accept-Language": fixed["Accept-Language"],
+      };
+    }
+  } else if (choice !== "auto") {
+    /* A specific version picked from the list. Its full header set was snapshotted
+       into ocmsPick when it was chosen, so this never has to hit the network (it
+       runs on every request). A missing/bad snapshot falls through to auto. */
+    try {
+      const picked = JSON.parse(s.ocmsPick || "null");
+      if (picked && typeof picked === "object" && picked["User-Agent"]) return picked;
+    } catch {}
+  }
+
+  /* auto (default): the latest-synced set for a person's own token when it is
+     newer, else the pinned set. A public token ("OC|app id|") keeps the pinned
+     set; a person's own has no "|". */
+  const token = (s.token || "").trim();
   if (!token || token.includes("|")) return fixed;
   const latest = await headersFile("ocms-headers-latest.json").catch(() => null);
   return latest && ocmsNewer(latest, fixed) ? latest : fixed;

@@ -83,7 +83,7 @@
     });
   })();
 </script>
-<link rel="stylesheet" href="css/style.css?v=268">
+<link rel="stylesheet" href="css/style.css?v=272">
 <script>
   /* Set the theme before first paint so there is no flash. Anything saved wins;
      with nothing saved the system decides. Whatever name is stored is used as
@@ -150,9 +150,13 @@
         <button class="navtop" type="button" aria-expanded="false">Device</button>
         <div class="navmenu" hidden>
           <a href="/adb" data-view="adb">ADB</a>
-          <!-- CompanionServer is unfinished and hidden (WIP_VIEWS in app.js). To open it,
-               take it out of that list and put this link back:
-          <a href="/companion" data-view="companion">CompanionServer</a> -->
+        </div>
+      </div>
+      <!-- WIP: screens that work but are still being built. -->
+      <div class="navgroup" data-not-in-app>
+        <button class="navtop" type="button" aria-expanded="false">WIP</button>
+        <div class="navmenu" hidden>
+          <a href="/companion" data-view="companion">CompanionServer</a>
         </div>
       </div>
       <a href="/downgrade" data-in-app>Downgrade</a>
@@ -1808,6 +1812,49 @@
         <div id="logBox" class="logbox" role="log" aria-live="polite" tabindex="0"></div>
       </div>
 
+      <div class="field">
+        <label for="ocms">OCMS version</label>
+        <select id="ocms">
+          <option value="auto">Auto — newest for your token</option>
+          <option value="custom">Custom…</option>
+        </select>
+        <details class="hint">
+          <summary>What this does</summary>
+          <p>
+            The OCMS app version store requests go out as — the
+            <code>User-Agent</code> and build headers Meta's own app manager sends.
+            When you are signed in, the list is pulled from the OCMS app's own build
+            history (<code>com.oculus.ocms</code>) — every version Meta has published
+            — plus the pinned one and the newest one a headset of yours has synced.
+            <strong>Auto</strong> uses the synced one while you are signed in with
+            your own token, the pinned one otherwise; picking a version forces that
+            one whatever the token; <strong>Custom…</strong> lets you type a version.
+          </p>
+          <p>
+            This changes only the requests the browser extension relays (right away)
+            and the headset app (from its next launch). Requests that go through the
+            built-in relay or your own relay choose their version on the relay, from
+            the token, and are not affected.
+          </p>
+        </details>
+      </div>
+
+      <div id="ocmsCustom" hidden>
+        <div class="field">
+          <label for="ocmsVer">OCMS version (FBAV)</label>
+          <input id="ocmsVer" type="text" inputmode="decimal" placeholder="e.g. 1052.0.0.0.700" spellcheck="false">
+        </div>
+        <div class="field">
+          <label for="ocmsCode">Version code (FBBV) — optional</label>
+          <input id="ocmsCode" type="text" inputmode="numeric" placeholder="leave blank to keep the pinned value" spellcheck="false">
+        </div>
+        <div class="field">
+          <label for="ocmsInc">Build incremental — optional</label>
+          <input id="ocmsInc" type="text" inputmode="numeric" placeholder="e.g. 53145330020900520 — blank keeps the pinned value" spellcheck="false">
+        </div>
+        <p class="settings-desc">The version is spliced onto the pinned User-Agent, so the rest of it stays consistent. Read these off a headset with <code>dumpsys package com.oculus.ocms</code> (versionName → FBAV, versionCode → FBBV) and <code>getprop ro.build.version.incremental</code>.</p>
+      </div>
+
       <div class="field" data-not-in-app>
         <label for="relay">Relay URL</label>
         <input id="relay" type="url" placeholder="https://your-relay.example/?url={url}" spellcheck="false">
@@ -2007,21 +2054,21 @@
       link.href = href;
       main.parentNode.insertBefore(link, main);
     };
-    if (!flexGap) addCss("css/legacy-gap.css?v=268");
-    if (compat) addCss("css/compat.css?v=268");
+    if (!flexGap) addCss("css/legacy-gap.css?v=272");
+    if (compat) addCss("css/compat.css?v=272");
 
     /* app.js only finds out it needs check.js once it has arrived and been read;
        asking for both at once saves a round trip before anything can run. */
     if (modern) {
       var pre = document.createElement("link");
       pre.rel = "modulepreload";
-      pre.href = "js/check.js?v=268";
+      pre.href = "js/check.js?v=272";
       document.head.appendChild(pre);
     }
 
     var js = document.createElement("script");
     js.type = "module";
-    js.src = modern ? "js/app.js?v=268" : "js/app.legacy.js?v=268";
+    js.src = modern ? "js/app.js?v=272" : "js/app.legacy.js?v=272";
     document.body.appendChild(js);
   })();
 </script>

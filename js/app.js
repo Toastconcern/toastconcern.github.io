@@ -92,6 +92,7 @@ import {
   riftSegmentDirectUrl,
   useExtensionRelay,
   extensionRelayOn,
+  ocmsVersions,
   searchStore,
   defaultApps,
   DEFAULT_APP_TRIGGERS,
@@ -107,7 +108,7 @@ import {
   OTA_PUBLIC_TOKEN,
   OTA_SELECTION,
   otaParams,
-} from "./check.js?v=268";
+} from "./check.js?v=272";
 
 const DEVICE = { ANDROID_6DOF: "Quest", ANDROID_3DOF: "Go", ANDROID: "Go", PC: "Rift" };
 
@@ -307,6 +308,11 @@ const el = {
   notifyTest: document.getElementById("notifyTest"),
   watchThrottle: document.getElementById("watchThrottle"),
   density: document.getElementById("density"),
+  ocms: document.getElementById("ocms"),
+  ocmsCustom: document.getElementById("ocmsCustom"),
+  ocmsVer: document.getElementById("ocmsVer"),
+  ocmsCode: document.getElementById("ocmsCode"),
+  ocmsInc: document.getElementById("ocmsInc"),
   watchBadge: document.getElementById("watchBadge"),
   toasts: document.getElementById("toasts"),
   setupOverlay: document.getElementById("setupOverlay"),
@@ -850,7 +856,7 @@ const VIEWS = ["home", "apps", "search", "mine", "purchases", "credit", "wishlis
   "plus", "store", "adb", "companion", "settings", "getapp", "downgrade"];
 /* Screens still being built: no nav link, and their address shows the 404 screen.
    The code stays; take a screen out of here (and put its nav link back) to open it. */
-const WIP_VIEWS = ["companion"];
+const WIP_VIEWS = [];
 /* Screens that share one menu entry, shown as tabs under one heading. Each tab is
    still its own screen with its own address (/purchases, /updater, /plus), and
    each can be switched off on its own in the setup guide. The menu link is the
@@ -1785,7 +1791,7 @@ async function restoreRoute() {
 /* The first screen still switched on, in menu order, for when a disabled one is
    asked for. Settings is the last resort and is never switchable. */
 function firstEnabledSection(off) {
-  const order = ["apps", "store", "plus", "default", "worlds", "orgs", "explore", "watchlist", "devices", "updater", "mine", "purchases", "credit", "wishlist", "people", "photos", "avatar", "adb"];
+  const order = ["apps", "store", "plus", "default", "worlds", "orgs", "explore", "watchlist", "devices", "updater", "mine", "purchases", "credit", "wishlist", "people", "photos", "avatar", "adb", "companion"];
   return order.find((v) => !off.includes(v)) ?? "settings";
 }
 
@@ -1934,7 +1940,7 @@ function applyView() {
   if (view === "watchlist") renderWatch();
 
   if (view === "companion") {
-    import("./companion.js?v=268")
+    import("./companion.js?v=272")
       .then((m) => m.initCompanion(el.viewCompanion))
       .catch((e) => {
         /* An engine that cannot even read companion.js (the Quest 1's) has no
@@ -8761,6 +8767,66 @@ function initSettings() {
   });
   window.addEventListener("metadb:log", (e) => appendLog(e.detail));
 
+  /* OCMS version picker. The dropdown is filled with the real versions the site
+     has (ocmsVersions(): the pinned set and the newest one a headset has synced),
+     each selectable, between "Auto" and "Custom…". Picking one forces that exact
+     set; the custom fields show only while "Custom…" is picked. check.js's
+     ocmsHeaders() reads the choice on its next request (the extension-relay path),
+     and the headset app reads it at its next launch. */
+  if (el.ocms) {
+    const syncOcmsCustom = () => {
+      if (el.ocmsCustom) el.ocmsCustom.hidden = el.ocms.value !== "custom";
+    };
+    const customOpt = el.ocms.querySelector('option[value="custom"]');
+    /* version string -> its full header set, for snapshotting on pick. */
+    const ocmsHeaderBy = new Map();
+    const addOcmsOption = (version, source) => {
+      const opt = document.createElement("option");
+      opt.value = version;
+      opt.textContent = source ? `${version} (${source})` : version;
+      el.ocms.insertBefore(opt, customOpt);
+      return opt;
+    };
+    ocmsVersions()
+      .then((list) => {
+        for (const o of list) {
+          ocmsHeaderBy.set(o.version, o.headers);
+          addOcmsOption(o.version, o.source);
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        /* Show the saved choice. A picked version that the list no longer offers
+           (e.g. signed out now) is still re-added so the select reflects it — the
+           request keeps working off the snapshot saved in ocmsPick. */
+        if (saved.ocms !== "auto" && saved.ocms !== "custom" && !ocmsHeaderBy.has(saved.ocms)) {
+          addOcmsOption(saved.ocms, "picked");
+        }
+        el.ocms.value = saved.ocms || "auto";
+        syncOcmsCustom();
+      });
+    el.ocms.addEventListener("change", () => {
+      const v = el.ocms.value;
+      const patch = { ocms: v };
+      /* Snapshot the chosen version's full header set so ocmsHeaders() can send it
+         without a lookup. Auto/Custom don't use the snapshot. */
+      if (v !== "auto" && v !== "custom" && ocmsHeaderBy.has(v)) {
+        patch.ocmsPick = JSON.stringify(ocmsHeaderBy.get(v));
+      }
+      saveSettings(patch);
+      syncOcmsCustom();
+    });
+    for (const [node, key] of [
+      [el.ocmsVer, "ocmsVer"],
+      [el.ocmsCode, "ocmsCode"],
+      [el.ocmsInc, "ocmsInc"],
+    ]) {
+      if (!node) continue;
+      node.value = saved[key];
+      node.addEventListener("change", () => saveSettings({ [key]: node.value.trim() }));
+    }
+  }
+
   /* Export tokens: downloads the saved sign-in as a JSON file, so it can be kept or
      carried to another browser. It holds the tokens that sign in as you, so the status
      line says to keep it private. Current input values win over what is stored. */
@@ -8885,6 +8951,13 @@ function initSettings() {
     if (el.density) {
       el.density.value = fresh.density;
       applyDensity();
+    }
+    if (el.ocms) {
+      el.ocms.value = fresh.ocms;
+      if (el.ocmsVer) el.ocmsVer.value = fresh.ocmsVer;
+      if (el.ocmsCode) el.ocmsCode.value = fresh.ocmsCode;
+      if (el.ocmsInc) el.ocmsInc.value = fresh.ocmsInc;
+      if (el.ocmsCustom) el.ocmsCustom.hidden = fresh.ocms !== "custom";
     }
     syncRelayNote();
     syncExtSignIn();
